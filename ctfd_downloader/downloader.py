@@ -12,9 +12,9 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
-# 1ファイルあたりのサイズ上限（デフォルト 500MB）。これを超える
+# 1ファイルあたりのサイズ上限（デフォルト 1GB）。これを超える
 # ファイルはダウンロードせず、ディスクを埋め尽くすのを防ぐ。
-DEFAULT_MAX_FILE_SIZE = 500 * 1024 * 1024
+DEFAULT_MAX_FILE_SIZE = 1024 * 1024 * 1024
 # Retry-After による待機の上限（秒）。サーバが異常な値を返しても
 # 長時間止まらないようにする。
 MAX_RETRY_AFTER_SECONDS = 3600

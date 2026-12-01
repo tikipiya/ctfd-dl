@@ -142,7 +142,7 @@ def main():
     concurrency = config.get("concurrency", 4)
     max_attempts = config.get("retry.max_attempts", 3)
     backoff_base = config.get("retry.backoff_base", 2.0)
-    max_file_size_mb = config.get("file.max_file_size_mb", 500)
+    max_file_size_mb = config.get("file.max_file_size_mb", 1024)
     downloader = Downloader(
         session=client.session,
         max_workers=concurrency,

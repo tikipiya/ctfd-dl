@@ -128,12 +128,12 @@ class Config:
         file_cfg["overwrite"] = to_bool(file_cfg.get("overwrite"), False)
         file_cfg["sanitize_names"] = to_bool(file_cfg.get("sanitize_names"), True)
 
-        # 1ファイルあたりのサイズ上限（MB）。不正な値は 500MB に戻す。
+        # 1ファイルあたりのサイズ上限（MB）。不正な値は 1GB に戻す。
         try:
-            max_mb = int(file_cfg.get("max_file_size_mb", 500))
-            file_cfg["max_file_size_mb"] = max_mb if max_mb > 0 else 500
+            max_mb = int(file_cfg.get("max_file_size_mb", 1024))
+            file_cfg["max_file_size_mb"] = max_mb if max_mb > 0 else 1024
         except (ValueError, TypeError):
-            file_cfg["max_file_size_mb"] = 500
+            file_cfg["max_file_size_mb"] = 1024
 
         # logging のレベル正規化
         logging_cfg = self.config.get("logging")
@@ -186,7 +186,7 @@ class Config:
             "file": {
                 "overwrite": False,
                 "sanitize_names": True,
-                "max_file_size_mb": 500,
+                "max_file_size_mb": 1024,
             },
             "logging": {
                 "level": "INFO",

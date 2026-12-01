@@ -130,11 +130,11 @@ api_token: null
         """max_file_size_mb のデフォルト値と不正値のフォールバック."""
         path = self.create_yaml_file("")
         config = Config(path)
-        self.assertEqual(config.get("file.max_file_size_mb"), 500)
+        self.assertEqual(config.get("file.max_file_size_mb"), 1024)
 
         path = self.create_yaml_file('file:\n  max_file_size_mb: "invalid"\n')
         config = Config(path)
-        self.assertEqual(config.get("file.max_file_size_mb"), 500)
+        self.assertEqual(config.get("file.max_file_size_mb"), 1024)
 
         path = self.create_yaml_file("file:\n  max_file_size_mb: 100\n")
         config = Config(path)
