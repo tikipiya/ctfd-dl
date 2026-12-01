@@ -1,11 +1,18 @@
 """CTFd API クライアント."""
-import time
 import logging
+import re
 import requests
 from typing import List, Dict, Optional, Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
+
+# API リクエストのタイムアウト（秒）。タイムアウト無しだとサーバの
+# 無応答で処理が無期限に止まるため、全ての API 呼び出しで使う。
+DEFAULT_TIMEOUT = 30
+# list_challenges のページネーション上限。サーバが異常な meta を
+# 返しても無限ループにならないようにする。
+MAX_PAGES = 1000
 
 
 class CTFdClient:
@@ -39,8 +46,17 @@ class CTFdClient:
         self.authenticated = False
 
         # HTTPS をチェック
+        # 方針: HTTP は強制ブロックしない。ローカルで立てる CTFd など
+        # http:// でしか動かないインスタンスがあるため。ただし HTTP では
+        # API トークンやパスワードが平文で送信されるため、HTTPS の利用を
+        # 強く推奨する。トークン送信そのものを避ける選択肢はない（API を
+        # 使う以上、認証情報の送信は必須のため）。
         if self.base_url and not self.base_url.startswith("https://"):
-            logger.warning(f"BASE_URL が HTTPS ではありません: {self.base_url}")
+            logger.warning(
+                f"BASE_URL が HTTPS ではありません: {self.base_url}。"
+                "API トークンやパスワードが平文で送信されます。"
+                "可能であれば HTTPS の CTFd インスタンスを使ってください。"
+            )
 
     def authenticate(self) -> bool:
         """
@@ -62,7 +78,9 @@ class CTFdClient:
         try:
             self.session.headers.update({"Authorization": f"Token {self.api_token}"})
             # 認証確認のためユーザ情報を取得
-            response = self.session.get(f"{self.base_url}/api/v1/users/me")
+            response = self.session.get(
+                f"{self.base_url}/api/v1/users/me", timeout=DEFAULT_TIMEOUT
+            )
             if response.status_code == 200:
                 self.authenticated = True
                 logger.info("Token 認証に成功しました")
@@ -78,7 +96,7 @@ class CTFdClient:
         """ユーザ名/パスワード認証を実行."""
         try:
             # CSRF トークンを取得
-            login_page = self.session.get(f"{self.base_url}/login")
+            login_page = self.session.get(f"{self.base_url}/login", timeout=DEFAULT_TIMEOUT)
             if login_page.status_code != 200:
                 logger.error(f"ログインページの取得に失敗しました: {login_page.status_code}")
                 return False
@@ -87,7 +105,6 @@ class CTFdClient:
             # 一般的には hidden input または meta tag から取得
             csrf_token = None
             if "csrfNonce" in login_page.text:
-                import re
                 match = re.search(r'csrfNonce["\']?\s*[:=]\s*["\']([^"\']+)["\']', login_page.text)
                 if match:
                     csrf_token = match.group(1)
@@ -104,20 +121,28 @@ class CTFdClient:
                 f"{self.base_url}/login",
                 data=login_data,
                 allow_redirects=False,
+                timeout=DEFAULT_TIMEOUT,
             )
 
-            if response.status_code in [200, 302]:
-                # Cookie が設定されているか確認
-                if self.session.cookies:
-                    self.authenticated = True
-                    logger.info("ユーザ名/パスワード認証に成功しました")
-                    return True
-                else:
-                    logger.error("認証に失敗しました（Cookie が設定されませんでした）")
-                    return False
-            else:
+            if response.status_code not in [200, 302]:
                 logger.error(f"ログインに失敗しました: {response.status_code}")
                 return False
+            if not self.session.cookies:
+                logger.error("認証に失敗しました（Cookie が設定されませんでした）")
+                return False
+
+            # Cookie が付いただけでは認証成功とは限らない（失敗時にも
+            # セッション Cookie が付く場合がある）ため、認証済み API で
+            # 実際にユーザ情報を取得して確認する。
+            verify = self.session.get(
+                f"{self.base_url}/api/v1/users/me", timeout=DEFAULT_TIMEOUT
+            )
+            if verify.status_code == 200:
+                self.authenticated = True
+                logger.info("ユーザ名/パスワード認証に成功しました")
+                return True
+            logger.error(f"認証の確認に失敗しました: {verify.status_code}")
+            return False
         except Exception as e:
             logger.error(f"認証中にエラーが発生しました: {e}")
             return False
@@ -136,10 +161,11 @@ class CTFdClient:
         try:
             challenges = []
             page = 1
-            while True:
+            while page <= MAX_PAGES:
                 response = self.session.get(
                     f"{self.base_url}/api/v1/challenges",
                     params={"page": page},
+                    timeout=DEFAULT_TIMEOUT,
                 )
                 if response.status_code != 200:
                     logger.error(f"課題一覧の取得に失敗しました: {response.status_code}")
@@ -158,6 +184,11 @@ class CTFdClient:
                     page += 1
                 else:
                     break
+            else:
+                logger.warning(
+                    f"課題一覧の取得が {MAX_PAGES} ページの上限に達しました。"
+                    "取得しきれていない課題がある可能性があります。"
+                )
 
             logger.info(f"{len(challenges)} 件の課題を取得しました")
             return challenges
@@ -180,7 +211,10 @@ class CTFdClient:
             return None
 
         try:
-            response = self.session.get(f"{self.base_url}/api/v1/challenges/{challenge_id}")
+            response = self.session.get(
+                f"{self.base_url}/api/v1/challenges/{challenge_id}",
+                timeout=DEFAULT_TIMEOUT,
+            )
             if response.status_code == 200:
                 data = response.json()
                 return data.get("data")
@@ -195,17 +229,45 @@ class CTFdClient:
         """
         ファイルの絶対URLを取得.
 
+        サーバから返されたファイルパスは、CTFd インスタンス自身の
+        ホストにしかつなげない。絶対URLや `//evil.example/...` の
+        ようなネットワークパス参照で外部ホストが指定された場合、
+        認証済み Session（Authorization ヘッダ付き）でそのホストに
+        リクエストが飛び、API トークンが漏れるため拒否する。
+
         Args:
             relative_path: 相対パスまたは絶対URL
 
         Returns:
             絶対URL
-        """
-        if relative_path.startswith("http://") or relative_path.startswith("https://"):
-            return relative_path
-        # 相対パスの場合、base_url と結合
-        if relative_path.startswith("/"):
-            return urljoin(self.base_url, relative_path)
-        else:
-            return urljoin(f"{self.base_url}/", relative_path)
 
+        Raises:
+            ValueError: 外部ホストのURLが指定された場合、または
+                base_url が設定されていない場合
+        """
+        if not self.base_url:
+            raise ValueError("base_url が設定されていません")
+        base_host = (urlparse(self.base_url).hostname or "").lower()
+        if not base_host:
+            raise ValueError(f"base_url のホストを判定できません: {self.base_url}")
+
+        if relative_path.startswith("http://") or relative_path.startswith("https://"):
+            candidate = relative_path
+        elif relative_path.startswith("//"):
+            # ネットワークパス参照（//evil.example/...）は外部ホストに
+            # 解決されるため拒否する。
+            raise ValueError(f"外部ホストのファイルURLは許可されていません: {relative_path}")
+        elif relative_path.startswith("/"):
+            candidate = urljoin(self.base_url, relative_path)
+        else:
+            candidate = urljoin(f"{self.base_url}/", relative_path)
+
+        parsed = urlparse(candidate)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"許可されていないスキームのファイルURLです: {relative_path}")
+        if (parsed.hostname or "").lower() != base_host:
+            raise ValueError(
+                f"ファイルURLのホストが base_url と異なります: {relative_path} "
+                f"(base_url: {self.base_url})"
+            )
+        return candidate

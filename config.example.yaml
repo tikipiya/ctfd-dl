@@ -10,6 +10,7 @@ retry:
 file:
   overwrite: false
   sanitize_names: true
+  max_file_size_mb: 1024  # 1ファイルあたりのサイズ上限（MB）
 logging:
   level: INFO
 

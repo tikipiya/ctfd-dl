@@ -9,6 +9,36 @@ from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
 
+# メタデータから除外する、秘密情報を含む可能性のあるキー。
+# キー名にこれらの文字列を含む場合（大文字小文字を区別しない）、
+# そのキーと値を保存しない。フラグや解答、秘密情報が metadata.json
+# 経由で漏れるのを防ぐ。
+SENSITIVE_KEY_SUBSTRINGS = (
+    "flag",
+    "solution",
+    "secret",
+    "password",
+    "token",
+    "nonce",
+    "private",
+)
+
+
+def _filter_sensitive(value: Any) -> Any:
+    """秘密情報を含む可能性のあるキーを再帰的に除外する."""
+    if isinstance(value, dict):
+        filtered: Dict[str, Any] = {}
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if any(word in lowered for word in SENSITIVE_KEY_SUBSTRINGS):
+                logger.debug(f"メタデータから秘密情報を含むキーを除外しました: {key}")
+                continue
+            filtered[key] = _filter_sensitive(item)
+        return filtered
+    if isinstance(value, list):
+        return [_filter_sensitive(item) for item in value]
+    return value
+
 
 class Storage:
     """ストレージ管理クラス."""
@@ -27,7 +57,34 @@ class Storage:
         """
         self.root_dir = Path(root_dir).resolve()
         self.sanitize_names = sanitize_names
+        if not sanitize_names:
+            logger.warning(
+                "sanitize_names=False です。カテゴリ名や課題名に含まれる "
+                "特殊文字がそのままパスに使われます。最終パスが root_dir "
+                "配下であることの検証は行いますが、意図しない場所への "
+                "書き込みを防ぐため、通常は sanitize_names=True を使ってください。"
+            )
         self.root_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_within_root(self, path: Path) -> Path:
+        """パスが root_dir 配下であることを検証する.
+
+        Args:
+            path: 検証するパス
+
+        Returns:
+            resolve() 済みのパス
+
+        Raises:
+            ValueError: root_dir 配下でない場合
+        """
+        resolved = Path(path).resolve()
+        if not resolved.is_relative_to(self.root_dir):
+            raise ValueError(
+                f"保存先パスが root_dir の配下ではありません: {path} "
+                f"(root_dir: {self.root_dir})"
+            )
+        return resolved
 
     def sanitize_filename(self, name: str) -> str:
         """
@@ -40,6 +97,12 @@ class Storage:
             正規化されたファイル名
         """
         if not self.sanitize_names:
+            # サニタイズ無効時も "." / ".." / 空文字だけは拒否する。
+            # これらはパスそのものを操作するため、設定にかかわらず
+            # 危険である。呼び出し側の _ensure_within_root でも
+            # 最終チェックを行う。
+            if name.strip() in (".", "..", ""):
+                return "unnamed"
             return name
 
         # 禁止文字を除去
@@ -51,8 +114,10 @@ class Storage:
         # 長さ制限
         if len(sanitized) > self.MAX_FILENAME_LENGTH:
             sanitized = sanitized[:self.MAX_FILENAME_LENGTH]
-        # 空文字列の場合はデフォルト名
-        if not sanitized:
+        # "." / ".." / 空文字列はディレクトリトラバーサルに使えるため
+        # デフォルト名に置き換える（"." や ".." は禁止文字に含まれない
+        # ため、ここで明示的に拒否する必要がある）。
+        if sanitized in (".", "..", ""):
             sanitized = "unnamed"
 
         return sanitized
@@ -67,10 +132,14 @@ class Storage:
 
         Returns:
             ディレクトリパス
+
+        Raises:
+            ValueError: 解決後のパスが root_dir 配下でない場合
         """
         safe_category = self.sanitize_filename(category or "Uncategorized")
         safe_name = self.sanitize_filename(challenge_name)
-        return self.root_dir / safe_category / safe_name
+        challenge_dir = self.root_dir / safe_category / safe_name
+        return self._ensure_within_root(challenge_dir)
 
     def ensure_dir(self, path: Path):
         """
@@ -78,25 +147,34 @@ class Storage:
 
         Args:
             path: ディレクトリパス
+
+        Raises:
+            ValueError: root_dir 配下でない場合
         """
-        path.mkdir(parents=True, exist_ok=True)
+        resolved = self._ensure_within_root(path)
+        resolved.mkdir(parents=True, exist_ok=True)
         # パーミッション設定（700）
-        os.chmod(path, 0o700)
+        os.chmod(resolved, 0o700)
 
     def save_metadata(self, challenge_dir: Path, metadata: Dict[str, Any]):
         """
         メタデータを保存.
 
+        サーバ応答を丸ごと保存しない。フラグや解答、秘密情報を含む
+        可能性のあるキーは除外してから保存する。
+
         Args:
             challenge_dir: 課題ディレクトリ
             metadata: メタデータ辞書
         """
-        metadata_path = challenge_dir / "metadata.json"
-        # fetched_at を追加
+        resolved_dir = self._ensure_within_root(challenge_dir)
+        metadata_path = resolved_dir / "metadata.json"
+        # fetched_at を追加（元の metadata は変更しない）
+        filtered = _filter_sensitive(metadata)
         metadata_with_timestamp = {
-            **metadata,
+            **filtered,
             "fetched_at": datetime.now().isoformat(),
-            "source_url": metadata.get("source_url", ""),
+            "source_url": filtered.get("source_url", ""),
         }
         with open(metadata_path, "w", encoding="utf-8") as f:
             json.dump(metadata_with_timestamp, f, indent=2, ensure_ascii=False)
@@ -110,7 +188,8 @@ class Storage:
             challenge_dir: 課題ディレクトリ
             metadata: メタデータ辞書
         """
-        readme_path = challenge_dir / "README.md"
+        resolved_dir = self._ensure_within_root(challenge_dir)
+        readme_path = resolved_dir / "README.md"
 
         # 説明文からHTMLタグを除去（簡易版）
         description = metadata.get("description", "")
@@ -158,10 +237,14 @@ class Storage:
 
         Returns:
             ファイルパス
+
+        Raises:
+            ValueError: 解決後のパスが root_dir 配下でない場合
         """
-        files_dir = challenge_dir / "files"
+        resolved_dir = self._ensure_within_root(challenge_dir)
+        files_dir = resolved_dir / "files"
         files_dir.mkdir(exist_ok=True)
         filename = os.path.basename(file_url.split("?")[0])  # クエリパラメータを除去
         safe_filename = self.sanitize_filename(filename)
-        return files_dir / safe_filename
-
+        dest_path = files_dir / safe_filename
+        return self._ensure_within_root(dest_path)

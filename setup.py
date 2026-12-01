@@ -26,13 +26,13 @@ setup(
     python_requires=">=3.10",
     license="MIT",
     install_requires=[
-        "requests>=2.31.0",
-        "tqdm>=4.66.0",
-        "python-dotenv>=1.0.0",
-        "PyYAML>=6.0",
-        "urllib3>=2.0.0",
-        "pytest>=7.4.0",
-        "pytest-mock>=3.12.0",
+        "requests>=2.31.0,<3",
+        "tqdm>=4.66.0,<5",
+        "python-dotenv>=1.0.0,<2",
+        "PyYAML>=6.0,<7",
+        "urllib3>=2.0.0,<3",
+        "pytest>=7.4.0,<9",
+        "pytest-mock>=3.12.0,<4",
     ],
     entry_points={
         "console_scripts": [
