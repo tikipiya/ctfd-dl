@@ -44,6 +44,55 @@ class TestStorage:
         assert self.storage.sanitize_filename("") == "unnamed"
         assert self.storage.sanitize_filename("   ") == "unnamed"
 
+    def test_sanitize_filename_dotdot(self):
+        """「..」はデフォルト名に置き換えられるテスト."""
+        assert self.storage.sanitize_filename("..") == "unnamed"
+        assert self.storage.sanitize_filename(".") == "unnamed"
+
+    def test_get_challenge_dir_dotdot_stays_within_root(self):
+        """カテゴリ/課題名が「..」でも root 配下に収まるテスト."""
+        path = self.storage.get_challenge_dir("..", "..")
+        assert str(path.resolve()).startswith(str(Path(self.temp_dir).resolve()))
+
+    def test_get_challenge_dir_sanitize_off_still_validated(self):
+        """sanitize_names=False でも「..」は root 外に出ないテスト."""
+        storage = Storage(root_dir=self.temp_dir, sanitize_names=False)
+        path = storage.get_challenge_dir("..", "..")
+        assert str(path.resolve()).startswith(str(Path(self.temp_dir).resolve()))
+
+    def test_save_metadata_outside_root_rejected(self):
+        """root_dir 配下でない場所への保存は拒否されるテスト."""
+        outside = Path(self.temp_dir).parent / "outside_challenge"
+        with pytest.raises(ValueError):
+            self.storage.save_metadata(outside, {"id": 1, "name": "x"})
+
+    def test_save_metadata_filters_sensitive_keys(self):
+        """フラグや秘密情報を含むキーが保存されないテスト."""
+        challenge_dir = Path(self.temp_dir) / "test_challenge"
+        challenge_dir.mkdir(parents=True)
+
+        metadata = {
+            "id": 1,
+            "name": "Test Challenge",
+            "category": "Web",
+            "flags": [{"content": "flag{secret}"}],
+            "solution": "do this",
+            "api_token": "should-not-save",
+            "description": "normal description",
+        }
+        self.storage.save_metadata(challenge_dir, metadata)
+
+        import json
+        with open(challenge_dir / "metadata.json", "r", encoding="utf-8") as f:
+            saved_data = json.load(f)
+        assert saved_data["id"] == 1
+        assert saved_data["name"] == "Test Challenge"
+        assert "flags" not in saved_data
+        assert "solution" not in saved_data
+        assert "api_token" not in saved_data
+        assert "flag{secret}" not in json.dumps(saved_data)
+        assert saved_data["description"] == "normal description"
+
     def test_get_challenge_dir(self):
         """課題ディレクトリパスの取得テスト."""
         path = self.storage.get_challenge_dir("Web", "SQLi 101")

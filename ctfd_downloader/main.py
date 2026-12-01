@@ -95,6 +95,17 @@ def main():
     # ロギング設定
     config.setup_logging()
 
+    # CLI で秘密情報を渡すと、シェル履歴や ps の出力に残る。
+    # 環境変数（CTFD_API_TOKEN / CTFD_PASSWORD）か設定ファイルの
+    # 利用を推奨する。動作自体は維持する（後方互換性のため）。
+    if args.token or args.password:
+        logger.warning(
+            "--token / --password をコマンドラインで指定しています。"
+            "トークンやパスワードがシェル履歴やプロセス一覧に残ります。"
+            "環境変数 CTFD_API_TOKEN / CTFD_PASSWORD か設定ファイルの"
+            "利用を推奨します。"
+        )
+
     # 必須設定の確認
     base_url = config.get("base_url")
     if not base_url:
@@ -131,11 +142,13 @@ def main():
     concurrency = config.get("concurrency", 4)
     max_attempts = config.get("retry.max_attempts", 3)
     backoff_base = config.get("retry.backoff_base", 2.0)
+    max_file_size_mb = config.get("file.max_file_size_mb", 500)
     downloader = Downloader(
         session=client.session,
         max_workers=concurrency,
         max_attempts=max_attempts,
         backoff_base=backoff_base,
+        max_file_size=int(max_file_size_mb) * 1024 * 1024,
     )
 
     # 課題一覧を取得
@@ -183,7 +196,13 @@ def main():
             if files and not args.skip_download:
                 file_list = []
                 for file_path in files:
-                    file_url = client.get_file_url(file_path)
+                    try:
+                        file_url = client.get_file_url(file_path)
+                    except ValueError as e:
+                        # 外部ホストなど、許可されないファイルURLは
+                        # そのファイルだけスキップし、課題全体は続行する。
+                        logger.warning(f"  ファイルをスキップしました: {e}")
+                        continue
                     dest_path = storage.get_file_path(challenge_dir, file_url)
                     file_list.append((file_url, str(dest_path)))
                     file_download_count += 1

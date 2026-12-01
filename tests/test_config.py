@@ -126,6 +126,20 @@ api_token: null
             os.environ.pop("CTFD_BASE_URL", None)
             os.environ.pop("CTFD_API_TOKEN", None)
 
+    def test_file_max_file_size_mb_default_and_invalid(self):
+        """max_file_size_mb のデフォルト値と不正値のフォールバック."""
+        path = self.create_yaml_file("")
+        config = Config(path)
+        self.assertEqual(config.get("file.max_file_size_mb"), 500)
+
+        path = self.create_yaml_file('file:\n  max_file_size_mb: "invalid"\n')
+        config = Config(path)
+        self.assertEqual(config.get("file.max_file_size_mb"), 500)
+
+        path = self.create_yaml_file("file:\n  max_file_size_mb: 100\n")
+        config = Config(path)
+        self.assertEqual(config.get("file.max_file_size_mb"), 100)
+
     def test_safe_get_nested(self):
         """中間キーが存在しない、または None の場合の安全な get."""
         content = """

@@ -128,6 +128,13 @@ class Config:
         file_cfg["overwrite"] = to_bool(file_cfg.get("overwrite"), False)
         file_cfg["sanitize_names"] = to_bool(file_cfg.get("sanitize_names"), True)
 
+        # 1ファイルあたりのサイズ上限（MB）。不正な値は 500MB に戻す。
+        try:
+            max_mb = int(file_cfg.get("max_file_size_mb", 500))
+            file_cfg["max_file_size_mb"] = max_mb if max_mb > 0 else 500
+        except (ValueError, TypeError):
+            file_cfg["max_file_size_mb"] = 500
+
         # logging のレベル正規化
         logging_cfg = self.config.get("logging")
         if not isinstance(logging_cfg, dict):
@@ -144,6 +151,18 @@ class Config:
         """設定ファイルを読み込む."""
         raw_config: Dict[str, Any] = {}
         if os.path.exists(self.config_path):
+            # 設定ファイルには API トークンやパスワードが平文で入る。
+            # 他者から読める権限の場合は警告する。
+            try:
+                mode = os.stat(self.config_path).st_mode & 0o777
+                if mode & 0o077:
+                    logging.warning(
+                        f"設定ファイル {self.config_path} が他者から読める権限です "
+                        f"(mode {oct(mode)})。API トークンやパスワードが漏れる "
+                        "恐れがあります。chmod 600 を推奨します。"
+                    )
+            except OSError:
+                pass
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     loaded = yaml.safe_load(f)
@@ -167,6 +186,7 @@ class Config:
             "file": {
                 "overwrite": False,
                 "sanitize_names": True,
+                "max_file_size_mb": 500,
             },
             "logging": {
                 "level": "INFO",
